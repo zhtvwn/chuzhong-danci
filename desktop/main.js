@@ -85,25 +85,85 @@ function showConfig(errorMsg) {
   }).catch(() => {});
 }
 
-/* ---------- 菜单 ---------- */
+/* ---------- 菜单 ----------
+ * 注意: 不要用 role: 'editMenu' / 'viewMenu' / 'windowMenu' 这种整组 role,
+ * 它们生成的内置菜单项标签是英文(Undo / Redo / Cut...), 无法本地化。
+ * 这里逐个列出子项: role 只负责快捷键与行为, label 负责中文显示。
+ */
+const APP_NAME = '初中考纲词汇';
+
 function buildMenu() {
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    /* macOS 第一个菜单固定是应用名, role: 'appMenu' 同样是英文, 需手写 */
+    ...(isMac ? [{
+      label: APP_NAME,
+      submenu: [
+        { role: 'about', label: `关于 ${APP_NAME}` },
+        { type: 'separator' },
+        { role: 'services', label: '服务' },
+        { type: 'separator' },
+        { role: 'hide', label: `隐藏 ${APP_NAME}` },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: `退出 ${APP_NAME}` },
+      ],
+    }] : []),
     {
       label: '文件',
       submenu: [
         { label: '修改服务器地址', accelerator: 'CmdOrCtrl+,', click: () => showConfig() },
         { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => win && win.reload() },
-        { label: '实际大小', accelerator: 'CmdOrCtrl+0', role: 'resetZoom' },
         { type: 'separator' },
         { label: '在浏览器中打开', click: () => { const c = loadConfig(); if (c) shell.openExternal(c.serverUrl); } },
         { type: 'separator' },
-        { label: '退出', role: isMac ? 'quit' : 'quit' },
+        { label: '退出', role: 'quit' },
       ],
     },
-    { label: '编辑', role: 'editMenu' },
-    { label: '查看', role: 'viewMenu' },
-    { label: '窗口', role: 'windowMenu' },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'delete', label: '删除' },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '查看',
+      submenu: [
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '切换全屏' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: isMac
+        ? [
+            { role: 'minimize', label: '最小化' },
+            { role: 'zoom', label: '缩放' },
+            { type: 'separator' },
+            { role: 'front', label: '前置全部窗口' },
+          ]
+        : [
+            { role: 'minimize', label: '最小化' },
+            { role: 'close', label: '关闭' },
+          ],
+    },
+    {
+      label: '帮助',
+      submenu: [
+        { label: `关于 ${APP_NAME}`, click: () => app.showAboutPanel() },
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -128,6 +188,12 @@ ipcMain.handle('open-app', () => {
 
 /* ---------- 生命周期 ---------- */
 app.whenReady().then(() => {
+  /* "帮助 → 关于" 面板内容 */
+  app.setAboutPanelOptions({
+    applicationName: APP_NAME,
+    applicationVersion: app.getVersion(),
+    copyright: 'Copyright © 2026',
+  });
   buildMenu();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
