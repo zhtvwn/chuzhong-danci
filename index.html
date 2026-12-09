@@ -718,6 +718,7 @@ document.addEventListener('keydown', e => {
 /* ================= 自测 ================= */
 let quiz = [], qi = 0, score = 0, wrongWords = [];
 let answerTimer = null;       // 答题后切下一题的定时器, 退出/重开时必须取消
+let spellWait = null;         // 拼写题等待手动继续的 Enter/点击监听
 let currentUser = null;      // 登录用户名（匿名为 null, 不记录自测）
 let testPass = {};            // 单词 -> 自测通过次数（登录后从服务端加载）
 
@@ -764,6 +765,7 @@ document.getElementById('btnStartTest').addEventListener('click', startTest);
 
 function showView(v) {
   clearTimeout(answerTimer); answerTimer = null;
+  clearSpellWait();
   ['testSetup', 'testArea', 'testResult'].forEach(id =>
     document.getElementById(id).classList.toggle('hidden', id !== v));
 }
@@ -847,6 +849,53 @@ function pickDistractors(target, keyFn, n) {
   return shuffle(pool).slice(0, n);
 }
 
+function clearSpellWait() {
+  if (!spellWait) return;
+  document.removeEventListener('keydown', spellWait.key, true);
+  document.removeEventListener('click', spellWait.click, true);
+  spellWait = null;
+}
+
+function advanceQuiz() {
+  clearTimeout(answerTimer); answerTimer = null;
+  clearSpellWait();
+  qi++;
+  if (qi >= quiz.length) finishTest();
+  else renderQuestion();
+}
+
+/* 拼写题: 保留反馈, 直到按 Enter 或点击空白处才进入下一题 */
+function waitForSpellAdvance() {
+  clearSpellWait();
+  const onKey = e => {
+    if (e.key !== 'Enter') return;
+    const t = e.target;
+    /* 让启用的按钮/输入框保留自己的 Enter 行为; 已禁用的“确定”不算 */
+    if (t && t.closest && t.closest('button:not([disabled]), a, input:not([disabled]), select, textarea')) return;
+    e.preventDefault();
+    advanceQuiz();
+  };
+  const onClick = e => {
+    const t = e.target;
+    if (t && t.closest && t.closest('button, a, input, select, textarea, .feedback')) return;
+    advanceQuiz();
+  };
+  const handlers = { key: onKey, click: onClick };
+  spellWait = handlers;
+  /* 延后一拍注册, 避免提交答案的那次点击/回车立刻触发切题 */
+  setTimeout(() => {
+    if (spellWait !== handlers) return;
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('click', onClick, true);
+  }, 0);
+}
+
+function spellContinueHint(q) {
+  return q.type === 'spell'
+    ? '<div style="font-size:12px;margin-top:4px;color:#94a3b8">按回车键或点击空白处继续</div>'
+    : '';
+}
+
 function answer(btn, ok, chosen, q, typed) {
   document.querySelectorAll('#qBody .opt').forEach(b => { b.disabled = true; });
   const after = document.getElementById('qAfter');
@@ -864,23 +913,22 @@ function answer(btn, ok, chosen, q, typed) {
       const n = recordPass(q.item.w);
       fb = `<div class="feedback ok">✅ 回答正确！<span style="font-size:12px">（自测累计通过 ${n} 次）</span></div>`;
     }
-    after.innerHTML = fb;
+    after.innerHTML = fb + spellContinueHint(q);
   } else {
     wrongWords.push(q.item);
     let html = `<div class="feedback no">❌ 正确答案：<b>${esc(q.item.w)}</b>`;
     if (q.type !== 'c2e') html += `　${esc(shortMeaning(q.item.m))}`;
     if (typed) html += `（你写的：${esc(typed)}）`;
     html += `</div>`;
-    after.innerHTML = html;
+    after.innerHTML = html + spellContinueHint(q);
   }
   speak(spokenWord(q.item.w));
-  clearTimeout(answerTimer);
-  answerTimer = setTimeout(() => {
-    answerTimer = null;
-    qi++;
-    if (qi >= quiz.length) finishTest();
-    else renderQuestion();
-  }, ok ? 650 : 1600);
+  if (q.type === 'spell') {
+    waitForSpellAdvance();
+  } else {
+    clearTimeout(answerTimer);
+    answerTimer = setTimeout(advanceQuiz, ok ? 650 : 1600);
+  }
 }
 
 function finishTest() {
