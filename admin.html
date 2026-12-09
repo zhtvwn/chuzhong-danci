@@ -75,6 +75,16 @@
   .msg.err { color: var(--red); }
   .tip { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.6; }
   #gate { display: none; text-align: center; padding: 80px 20px; color: var(--muted); font-size: 14px; }
+  /* 重置密码弹窗：Electron 不支持 prompt，用页面内弹窗替代 */
+  #resetCard {
+    position: fixed; inset: 0; z-index: 9999; padding: 20px;
+    background: rgba(0,0,0,.38); display: none;
+    align-items: center; justify-content: center;
+  }
+  #resetCard .modal-card {
+    width: 100%; max-width: 420px; background: #fff; border-radius: 16px;
+    box-shadow: 0 14px 44px rgba(0,0,0,.22); padding: 20px;
+  }
   /* 学习进度查看 */
   .progress-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .progress-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 640px; }
@@ -210,15 +220,17 @@
     <div class="msg" id="addMsg"></div>
   </div>
 
-  <!-- 重置指定用户密码（Electron 不支持 prompt，改用页面内输入） -->
-  <div class="card" id="resetCard" style="display:none">
-    <h2 class="sect" id="resetTitle">重置密码</h2>
-    <div class="row">
-      <div class="grow"><label class="lbl">新密码</label><input id="resetPwd" type="password" placeholder="至少 4 位"></div>
-      <button class="btn" onclick="doResetPass()">保存</button>
-      <button class="btn ghost" onclick="cancelReset()">取消</button>
+  <!-- 重置指定用户密码（Electron 不支持 prompt，改用页面内弹窗） -->
+  <div id="resetCard" style="display:none">
+    <div class="modal-card">
+      <h2 class="sect" id="resetTitle">重置密码</h2>
+      <div class="row">
+        <div class="grow"><label class="lbl">新密码</label><input id="resetPwd" type="password" placeholder="至少 4 位"></div>
+        <button class="btn" onclick="doResetPass()">保存</button>
+        <button class="btn ghost" onclick="cancelReset()">取消</button>
+      </div>
+      <div class="msg" id="resetMsg"></div>
     </div>
-    <div class="msg" id="resetMsg"></div>
   </div>
 
   <!-- 修改自己的密码 -->
@@ -352,7 +364,7 @@ async function addUser() {
   } else showMsg('addMsg', r.data.error || '添加失败', true);
 }
 
-/* 重置指定用户密码：Electron 不支持 prompt()，改用页面内输入，避免桌面版点击后无反应 */
+/* 重置指定用户密码：Electron 不支持 prompt()，改用页面内弹窗，点击后明确可见 */
 let resetTarget = '';
 
 function resetPass(name) {
@@ -360,7 +372,7 @@ function resetPass(name) {
   document.getElementById('resetTitle').textContent = '为「' + name + '」设置新密码';
   document.getElementById('resetPwd').value = '';
   document.getElementById('resetMsg').textContent = '';
-  document.getElementById('resetCard').style.display = 'block';
+  document.getElementById('resetCard').style.display = 'flex';
   document.getElementById('resetPwd').focus();
 }
 
@@ -388,6 +400,12 @@ async function doResetPass() {
 
 document.getElementById('resetPwd').addEventListener('keydown', e => {
   if (e.key === 'Enter') doResetPass();
+});
+document.getElementById('resetCard').addEventListener('click', e => {
+  if (e.target.id === 'resetCard') cancelReset();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') cancelReset();
 });
 
 async function toggleRole(name, role) {
