@@ -789,7 +789,7 @@ function renderQuestion() {
     const submit = () => {
       const val = inp.value;
       const answers = spellAnswers(q.item.w);
-      const ok = answers.includes(norm(val)) || answers.some(a => a.length > 3 && norm(val) === a);
+      const ok = answers.includes(norm(val));
       document.getElementById('spellSubmit').disabled = true;
       inp.disabled = true;
       answer(null, ok, null, q, val);
@@ -805,7 +805,7 @@ function spellAnswers(w) {
   const parts = base.split('/').map(s => s.replace(/\./g, '').trim()).filter(Boolean);
   const answers = new Set();
   [base, ...parts].forEach(s => answers.add(norm(s)));
-  return answers;
+  return [...answers];   // 返回数组, 调用方用 includes() 判断
 }
 
 function pickDistractors(target, keyFn, n) {
