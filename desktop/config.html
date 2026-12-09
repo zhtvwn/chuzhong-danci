@@ -97,10 +97,15 @@ async function save() {
   const url = $('url').value.trim();
   if (!url) return showMsg('请填写服务器地址', true);
   if (!window.api) return showMsg('配置功能不可用', true);
-  const r = await window.api.saveConfig(url);
-  if (!r.ok) return showMsg(r.error || '保存失败', true);
-  showMsg('连接中…', false);
-  await window.api.openApp();
+  try {
+    const r = await window.api.saveConfig(url);
+    if (!r.ok) return showMsg(r.error || '保存失败', true);
+    showMsg('连接中…', false);
+    const ok = await window.api.openApp();
+    if (!ok) showMsg('打开失败，请检查配置', true);
+  } catch (e) {
+    showMsg('连接失败：' + (e.message || e), true);
+  }
 }
 
 function showMsg(text, isErr) {

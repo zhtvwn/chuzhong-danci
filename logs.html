@@ -49,8 +49,8 @@
   th { text-align:left; color:var(--muted); font-weight:600; padding:8px 6px; border-bottom:1.5px solid #E5E5EA; white-space:nowrap; }
   td { padding:8px 6px; border-bottom:1px solid #E5E5EA; vertical-align:top; }
   tr.log-item td { cursor:pointer; }
-  tr.open td.detail { display:block; }
-  td.detail { display:none; word-break:break-all; color:var(--muted); background:#F2F2F7; border-radius:8px; padding:8px; }
+  tr.detail-row { display:none; }
+  tr.detail-row td { word-break:break-all; color:var(--muted); background:#F2F2F7; padding:8px 10px; }
   .tag { display:inline-block; border-radius:10px; padding:1px 8px; font-size:11px; }
   .tag.pc { background:rgba(88,86,214,.12); color:#5856D6; }
   .tag.手机 { background:rgba(52,199,89,.14); color:#248A3D; }
@@ -140,8 +140,17 @@ async function load() {
   try {
     const r = await fetch('/api/logs' + (token() ? '?token=' + encodeURIComponent(token()) : ''));
     if (r.status === 401) {
-      if (timer) clearInterval(timer);   // 未登录(非管理员) → 跳登录页
-      location.replace('/login.html?next=/logs.html');
+      if (timer) clearInterval(timer);
+      const bar = document.getElementById('tokenBar');
+      const hasToken = !!token();
+      if (hasToken) {
+        localStorage.removeItem('vlogToken');
+        document.getElementById('tokenInput').value = '';
+        document.getElementById('lastUpdate').textContent = '令牌无效，请重新输入';
+      } else {
+        document.getElementById('lastUpdate').textContent = '请输入访问令牌后查看';
+      }
+      bar.style.display = 'block';   // ADMIN_TOKEN 兼容路径可用, 不再永远隐藏
       return;
     }
     const d = await r.json();
@@ -186,19 +195,25 @@ function renderIps(ips) {
   ).join('') || '<div class="empty">暂无数据</div>';
 }
 
+function toggleDetail(row) {
+  const d = row.nextElementSibling;
+  if (!d || !d.classList.contains('detail-row')) return;
+  d.style.display = d.style.display === 'table-row' ? 'none' : 'table-row';
+}
+
 function renderLogs(list) {
   const tb = document.getElementById('logs');
   document.getElementById('logEmpty').style.display = list.length ? 'none' : 'block';
-  tb.innerHTML = list.map((v, i) => `
-    <tr class="log-item" onclick="this.classList.toggle('open')">
+  tb.innerHTML = list.map(v => `
+    <tr class="log-item" onclick="toggleDetail(this)">
       <td style="white-space:nowrap">${esc(v.time)}</td>
       <td>${esc(v.user || '匿名')}</td>
       <td>${esc(v.ip)}</td>
       <td><span class="tag ${esc(v.device)}">${esc(v.device)}</span></td>
       <td>${esc(v.screen || '–')}<br><span style="color:#94a3b8">${esc(v.lang || '')}</span></td>
       <td>${esc(v.ref || '直接访问')}</td>
-      <td class="detail">UA: ${esc(v.ua || '–')}</td>
-    </tr>`).join('');
+    </tr>
+    <tr class="detail-row" style="display:none"><td colspan="6">UA: ${esc(v.ua || '–')}</td></tr>`).join('');
 }
 
 load();

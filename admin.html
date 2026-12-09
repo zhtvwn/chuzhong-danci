@@ -150,6 +150,7 @@
       <div class="track" id="anonTrack"><div class="knob"></div></div>
       <div class="desc" id="anonDesc"></div>
     </div>
+    <div class="msg" id="anonMsg"></div>
     <div class="tip">开启：任何人打开即可背单词（无需登录）。关闭：必须登录后才能访问学习页面；访问日志仅管理员可见。</div>
   </div>
 
@@ -281,9 +282,13 @@ function setAnon(on) {
 }
 document.getElementById('anonTrack').addEventListener('click', async () => {
   const target = !document.getElementById('anonTrack').classList.contains('on');
-  const r = await post('/api/settings', { anonymous: target });
-  if (r.ok) setAnon(target);
-  else showMsg('addMsg', r.data.error || '操作失败', true);
+  try {
+    const r = await post('/api/settings', { anonymous: target });
+    if (r.ok) setAnon(target);
+    else showMsg('anonMsg', r.data.error || '操作失败', true);
+  } catch (e) {
+    showMsg('anonMsg', '网络错误：' + (e.message || '请求失败'), true);
+  }
 });
 
 /* 统计栏标签 */
@@ -446,7 +451,7 @@ let progTotal = 0;
 
 async function loadProgress() {
   const r = await fetch('/api/admin/progress');
-  if (r.status === 401) return;
+  if (r.status === 401) return gate();
   const d = await r.json();
   progTotal = d.total || 0;
   document.getElementById('progLastUpdate').textContent = '更新于 ' + new Date().toLocaleTimeString() + ' · 总词数 ' + progTotal;
@@ -498,7 +503,10 @@ async function toggleDetail(row) {
   if (btn) btn.textContent = '收起';
   detail.querySelector('td.detail-cell').innerHTML = '<div class="empty">加载中…</div>';
   const r = await fetch('/api/admin/user-progress?user=' + encodeURIComponent(user));
-  if (r.status === 401) return;
+  if (r.status === 401) {
+    detail.querySelector('td.detail-cell').innerHTML = '<div class="empty">登录已失效，请重新登录</div>';
+    return gate();
+  }
   const d = await r.json();
   renderDetail(detail, d);
 }
@@ -579,6 +587,14 @@ function gate() {
   g.style.display = 'block';
   g.innerHTML = '需要管理员权限，请先<a href="/login.html?next=/admin.html" style="color:var(--primary)">登录管理员账号</a>';
 }
+
+/* 兜底: 网络闪断导致 fetch 抛出时, 不再表现为点了没反应 */
+window.addEventListener('unhandledrejection', e => {
+  const text = '网络错误：' + ((e.reason && e.reason.message) || e.reason || '请求失败');
+  ['anonMsg', 'linkMsg', 'addMsg', 'passMsg', 'resetMsg'].forEach(id => {
+    if (document.getElementById(id)) showMsg(id, text, true);
+  });
+});
 
 (async () => {
   try {

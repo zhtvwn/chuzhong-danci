@@ -31,7 +31,11 @@ function saveJson(f, o) {
     const tmp = f + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(o, null, 1));
     fs.renameSync(tmp, f);
-  } catch (e) { console.error('写文件失败 ' + f + ':', e.message); }
+    return true;
+  } catch (e) {
+    console.error('写文件失败 ' + f + ':', e.message);
+    return false;
+  }
 }
 
 function hashPass(pass, salt) {
@@ -169,14 +173,36 @@ function parseDevice(ua) {
 }
 
 /* ---------- API ---------- */
-function readJsonBody(req, cb) {
-  let body = '';
-  req.on('data', c => { body += c; if (body.length > 20000) req.destroy(); });
-  req.on('end', () => { let o = {}; try { o = JSON.parse(body || '{}'); } catch (e) {} cb(o); });
+/* 按字节收齐后再解码: 逐 chunk toString 会把跨分片的多字节中文变成 U+FFFD */
+function readJsonBody(req, res, cb) {
+  const chunks = [];
+  let bytes = 0, failed = false;
+  req.on('data', c => {
+    if (failed) return;
+    bytes += c.length;
+    if (bytes > 20000) {
+      failed = true;
+      json(res, 413, { error: '请求体过大' });
+      req.resume();
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    if (failed) return;
+    let info = {};
+    try { info = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
+    catch (e) { return json(res, 400, { error: '无效的 JSON' }); }
+    cb(info);
+  });
 }
 function json(res, code, o) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(o));
+}
+function savedOr500(res, ok) {
+  if (!ok) { json(res, 500, { error: '保存失败，请检查服务器磁盘权限' }); return false; }
+  return true;
 }
 
 /* --- 登录防爆破: 同 IP 连错 5 次锁定 60 秒 --- */
@@ -199,7 +225,7 @@ function loginFail(ip) {
 function handleLogin(req, res) {
   const ip = clientIp(req);
   if (loginBlocked(ip)) return json(res, 429, { error: '尝试过于频繁，请 1 分钟后再试' });
-  readJsonBody(req, info => {
+  readJsonBody(req, res, info => {
     const name = String(info.user || '').trim();
     const u = users.find(x => x.user === name);
     if (!u || u.hash !== hashPass(String(info.pass || ''), u.salt)) {
@@ -209,7 +235,10 @@ function handleLogin(req, res) {
     delete loginFails[ip];
     const sid = crypto.randomBytes(24).toString('hex');
     sessions[sid] = { user: u.user, role: u.role, ts: Date.now() };
-    saveSessions();
+    if (!saveSessions()) {
+      delete sessions[sid];
+      return json(res, 500, { error: '保存登录状态失败，请检查服务器磁盘权限' });
+    }
     res.writeHead(200, {
       'Set-Cookie': 'sid=' + sid + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + Math.floor(SESSION_MS / 1000),
       'Content-Type': 'application/json; charset=utf-8',
@@ -255,7 +284,7 @@ function handleUsers(req, res, u) {
     });
   }
   if (req.method === 'POST') {
-    return readJsonBody(req, info => {
+    return readJsonBody(req, res, info => {
       const name = String(info.user || '').trim();
       if (info.role !== undefined && !['user', 'admin'].includes(info.role))
         return json(res, 400, { error: '权限只能是 user 或 admin' });
@@ -267,14 +296,18 @@ function handleUsers(req, res, u) {
           exist.hash = hashPass(info.pass, exist.salt);
           for (const k of Object.keys(sessions))     // 改密后踢下线重新登录
             if (sessions[k].user === name) { delete sessions[k]; }
-          saveSessions();
+          if (!savedOr500(res, saveSessions())) return;
         }
         if (info.role !== undefined) {
           if (exist.user === admin.user && info.role !== 'admin')
             return json(res, 400, { error: '不能取消自己的管理员权限' });
           exist.role = info.role;
+          /* 同步旧会话里的角色, 否则被降权的管理员仍可调用管理员接口 */
+          for (const k of Object.keys(sessions))
+            if (sessions[k].user === name) sessions[k].role = info.role;
+          if (!savedOr500(res, saveSessions())) return;
         }
-        saveUsers();
+        if (!savedOr500(res, saveUsers())) return;
         return json(res, 200, { ok: true });
       }
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,20}$/.test(name))
@@ -282,7 +315,7 @@ function handleUsers(req, res, u) {
       if (String(info.pass || '').length < 4)
         return json(res, 400, { error: '密码至少 4 位' });
       users.push(mkUser(name, info.pass, info.role === 'admin' ? 'admin' : 'user'));
-      saveUsers();
+      if (!savedOr500(res, saveUsers())) return;
       return json(res, 200, { ok: true });
     });
   }
@@ -293,7 +326,7 @@ function handleUsers(req, res, u) {
     if (i < 0) return json(res, 404, { error: '用户不存在' });
     users.splice(i, 1);
     for (const k of Object.keys(sessions)) if (sessions[k].user === name) delete sessions[k];
-    saveUsers(); saveSessions();
+    if (!savedOr500(res, saveUsers() && saveSessions())) return;
     return json(res, 200, { ok: true });
   }
   res.writeHead(405); res.end();
@@ -315,13 +348,13 @@ function handleTestPass(req, res) {
   if (req.method === 'GET') {
     return json(res, 200, { pass: loadJson(testPassFile(s.user), {}) });
   }
-  readJsonBody(req, info => {                             // POST: 答对 +1
+  readJsonBody(req, res, info => {                             // POST: 答对 +1
     const w = normKey(info.w);
-    if (!w || w.length > 60) return json(res, 400, { error: 'bad word' });
+    if (!w || w.length > 120) return json(res, 400, { error: 'bad word' });
     const f = testPassFile(s.user);
     const pass = loadJson(f, {});
     pass[w] = (pass[w] || 0) + 1;
-    saveJson(f, pass);
+    if (!savedOr500(res, saveJson(f, pass))) return;
     return json(res, 200, { word: w, count: pass[w] });
   });
 }
@@ -347,16 +380,16 @@ function handleProgress(req, res) {
     return json(res, 200, { progress: st.words, pos: st.pos });
   }
   if (req.method === 'DELETE') {            // 清空学习记录: 只影响当前用户(断点也复位)
-    saveJson(f, { v: 2, words: {}, pos: null });
+    if (!savedOr500(res, saveJson(f, { v: 2, words: {}, pos: null }))) return;
     return json(res, 200, { ok: true });
   }
-  readJsonBody(req, info => {               // POST: {set:[{w,k,c,t}]} 增量 / {pos:{w,done}} 断点
+  readJsonBody(req, res, info => {               // POST: {set:[{w,k,c,t}]} 增量 / {pos:{w,done}} 断点
     const st = loadProgressStore(f);
     let changed = false, n = 0;
     if (Array.isArray(info.set)) {
       for (const it of info.set) {
         const w = String((it && it.w) || '');
-        if (!w || w.length > 60) continue;
+        if (!w || w.length > 120) continue;
         st.words[w] = { k: it.k === true, c: Number(it.c) || 0, t: Number(it.t) || Date.now() };
         n++; changed = true;
       }
@@ -366,10 +399,10 @@ function handleProgress(req, res) {
       if (info.pos === null) { st.pos = null; changed = true; }
       else {
         const w = String((info.pos && info.pos.w) || '');
-        if (w && w.length <= 60) { st.pos = { w, done: info.pos.done === true }; changed = true; }
+        if (w && w.length <= 120) { st.pos = { w, done: info.pos.done === true }; changed = true; }
       }
     }
-    if (changed) saveJson(f, st);
+    if (changed && !savedOr500(res, saveJson(f, st))) return;
     return json(res, 200, { ok: true, saved: n });
   });
 }
@@ -377,18 +410,22 @@ function handleProgress(req, res) {
 /* --- 修改自己的密码(任何已登录用户) --- */
 function handleMyPass(req, res) {  const s = getSession(req);
   if (!s) return json(res, 401, { error: '请先登录' });
-  readJsonBody(req, info => {
+  readJsonBody(req, res, info => {
     const u = users.find(x => x.user === s.user);
     if (!u || u.hash !== hashPass(String(info.oldPass || ''), u.salt))
       return json(res, 401, { error: '原密码错误' });
     if (String(info.newPass || '').length < 4)
       return json(res, 400, { error: '新密码至少 4 位' });
+    const oldSalt = u.salt, oldHash = u.hash;
     u.salt = crypto.randomBytes(8).toString('hex');
     u.hash = hashPass(info.newPass, u.salt);
-    saveUsers();
+    if (!saveUsers()) {                    // 写失败时回滚内存, 避免旧密码立刻失效
+      u.salt = oldSalt; u.hash = oldHash;
+      return json(res, 500, { error: '保存失败，请检查服务器磁盘权限' });
+    }
     /* 与管理员改密一致: 改密后踢掉该用户所有旧会话, 需重新登录 */
     for (const k of Object.keys(sessions)) if (sessions[k].user === s.user) delete sessions[k];
-    saveSessions();
+    if (!savedOr500(res, saveSessions())) return;
     return json(res, 200, { ok: true });
   });
 }
@@ -397,7 +434,7 @@ function handleMyPass(req, res) {  const s = getSession(req);
 function handleSettings(req, res) {
   const admin = requireAdmin(req, res);
   if (!admin) return json(res, 401, { error: '需要管理员权限' });
-  readJsonBody(req, info => {
+  readJsonBody(req, res, info => {
     if (typeof info.anonymous === 'boolean') {
       settings.anonymous = info.anonymous;
     }
@@ -413,7 +450,7 @@ function handleSettings(req, res) {
       });
       settings.links = links.slice(0, 20);
     }
-    saveSettings();
+    if (!savedOr500(res, saveSettings())) return;
     return json(res, 200, {
       anonymous: settings.anonymous !== false,
       links: Array.isArray(settings.links) ? settings.links : [],
@@ -422,11 +459,7 @@ function handleSettings(req, res) {
 }
 
 function handleVisit(req, res) {
-  let body = '';
-  req.on('data', c => { body += c; if (body.length > 20000) req.destroy(); });
-  req.on('end', () => {
-    let info = {};
-    try { info = JSON.parse(body || '{}'); } catch (e) {}
+  readJsonBody(req, res, info => {
     /* 匿名访问已关闭且未登录: 不记录(防止越权打点污染日志) */
     if (settings.anonymous === false && !getSession(req)) {
       res.writeHead(403); return res.end();
@@ -563,7 +596,7 @@ function handleAdminResetProgress(req, res, u) {
   if (!name) return json(res, 400, { error: '缺 user 参数' });
   if (!users.find(x => x.user === name)) return json(res, 404, { error: '用户不存在' });
   if (name === admin.user) return json(res, 400, { error: '不能清空自己的进度' });
-  saveJson(progressFile(name), { v: 2, words: {}, pos: null });
+  if (!savedOr500(res, saveJson(progressFile(name), { v: 2, words: {}, pos: null }))) return;
   return json(res, 200, { ok: true });
 }
 

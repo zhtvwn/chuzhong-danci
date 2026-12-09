@@ -422,6 +422,7 @@ const SESSION_KEY = 'vocab_progress_anon';  // 匿名用户: 会话级进度, �
 const SESSION_POS_KEY = 'vocab_learn_pos';  // 匿名用户: 会话级背单词断点
 let progress = loadAnonProgress();          // 先按匿名加载; 登录后由服务端数据替换
 let progressRemote = false;                 // true=已登录, 进度存服务端(按用户隔离)
+let progressAuthWarned = false;             // 登录态失效只提示一次
 let learnPos = loadAnonPos();               // 背单词断点 {w, done}: 最后展示的卡片
 
 function loadAnonProgress() {
@@ -433,13 +434,33 @@ function loadAnonPos() {
 function saveLocalProgress() {
   try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(progress)); } catch (e) {}
 }
+/* 登录态失效/写入失败: 回退到本机会话存储, 避免界面更新但刷新后丢失 */
+function markRemoteLost() {
+  progressRemote = false;
+  saveLocalProgress();
+  try {
+    if (learnPos) sessionStorage.setItem(SESSION_POS_KEY, JSON.stringify(learnPos));
+    else sessionStorage.removeItem(SESSION_POS_KEY);
+  } catch (e) {}
+  if (!progressAuthWarned) {
+    progressAuthWarned = true;
+    alert('登录状态已失效或无法保存，请重新登录；本次记录已暂时保存在本机。');
+  }
+}
 /* 登录用户: 单条进度增量上报服务端 */
-function pushRemoteOne(p) {
-  fetch('/api/progress', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ set: [p] }),
-  }).catch(() => {});
+async function pushRemoteOne(p) {
+  try {
+    const r = await fetch('/api/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ set: [p] }),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json().catch(() => ({}));
+    if (d.saved === 0) throw new Error('not saved');
+  } catch (e) {
+    markRemoteLost();
+  }
 }
 /* 背单词断点: 登录存服务端, 匿名存会话 */
 function saveLearnPos() {
@@ -448,7 +469,7 @@ function saveLearnPos() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pos: learnPos }),
-    }).catch(() => {});
+    }).then(r => { if (!r.ok) markRemoteLost(); }).catch(() => markRemoteLost());
   } else {
     try {
       if (learnPos) sessionStorage.setItem(SESSION_POS_KEY, JSON.stringify(learnPos));
@@ -458,14 +479,17 @@ function saveLearnPos() {
 }
 /* 登录后加载该用户在服务端的进度 */
 async function initProgress() {
-  progressRemote = true;
   try {
     const r = await fetch('/api/progress');
-    if (r.status === 401) { progressRemote = false; return; }
+    if (r.status === 401 || !r.ok) { progressRemote = false; return; }
     const d = await r.json();
     progress = d.progress || {};
     learnPos = d.pos || null;
-  } catch (e) {}
+    progressRemote = true;
+    progressAuthWarned = false;
+  } catch (e) {
+    progressRemote = false;   // 网络失败时退回本机会话存储, 不再静默按已登录处理
+  }
   updateHeader();
   renderList();
 }
@@ -683,6 +707,8 @@ document.getElementById('btnLearnQuit').addEventListener('click', () => quitLear
 
 document.addEventListener('keydown', e => {
   if (!learnQueue.length || !document.getElementById('panel-learn').classList.contains('active')) return;
+  /* 焦点在按钮/输入框上时, 空格应保留原生激活行为, 不要强制翻卡 */
+  if (e.target && e.target.closest && e.target.closest('button, input, select, textarea')) return;
   if (e.code === 'Space') { e.preventDefault(); flipCard(); }
   else if (e.key === '1') document.getElementById('btnDont').click();
   else if (e.key === '2') document.getElementById('btnKnow').click();
@@ -691,6 +717,7 @@ document.addEventListener('keydown', e => {
 
 /* ================= 自测 ================= */
 let quiz = [], qi = 0, score = 0, wrongWords = [];
+let answerTimer = null;       // 答题后切下一题的定时器, 退出/重开时必须取消
 let currentUser = null;      // 登录用户名（匿名为 null, 不记录自测）
 let testPass = {};            // 单词 -> 自测通过次数（登录后从服务端加载）
 
@@ -703,7 +730,7 @@ function recordPass(w) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ w }),
-  }).catch(() => {});
+  }).then(r => { if (!r.ok) markRemoteLost(); }).catch(() => markRemoteLost());
   return testPass[k];
 }
 
@@ -717,7 +744,7 @@ async function loadTestPass() {
   } catch (e) {}
 }
 
-document.getElementById('btnStartTest').addEventListener('click', () => {
+function startTest() {
   const pool = scopeFilter(document.getElementById('testScope').value,
     +document.getElementById('testPart').value, +document.getElementById('testDay').value);
   if (!pool.length) { alert('该范围内没有词条，换一个范围试试。'); return; }
@@ -729,11 +756,14 @@ document.getElementById('btnStartTest').addEventListener('click', () => {
     return { item, type: t };
   });
   qi = 0; score = 0; wrongWords = [];
+  clearTimeout(answerTimer); answerTimer = null;
   showView('testArea');
   renderQuestion();
-});
+}
+document.getElementById('btnStartTest').addEventListener('click', startTest);
 
 function showView(v) {
+  clearTimeout(answerTimer); answerTimer = null;
   ['testSetup', 'testArea', 'testResult'].forEach(id =>
     document.getElementById(id).classList.toggle('hidden', id !== v));
 }
@@ -756,8 +786,10 @@ function renderQuestion() {
     const opts = shuffle([q.item, ...pickDistractors(q.item, x => x.m, 3)]);
     body.innerHTML = `
       <div class="q-word">${esc(q.item.w)} ${q.item.p ? `<span class="q-phon" style="font-size:15px">${esc(q.item.p)}</span>` : ''}</div>
-      <button class="speak-btn" style="display:block;margin:10px auto" onclick="speak('${escAttr(q.item.w)}')">🔊</button>
+      <button class="speak-btn" id="qSpeak" style="display:block;margin:10px auto">🔊</button>
       <div class="q-meaning" style="color:#94a3b8;font-size:13px">这个单词是什么意思？</div>`;
+    /* 不把单词拼进 inline onclick: 含撇号的词会被 HTML 实体解码后破坏 JS 字符串 */
+    document.getElementById('qSpeak').onclick = () => speak(q.item.w);
     opts.forEach((o, i) => {
       const b = document.createElement('button');
       b.className = 'opt'; b.textContent = shortMeaning(o.m);
@@ -842,7 +874,9 @@ function answer(btn, ok, chosen, q, typed) {
     after.innerHTML = html;
   }
   speak(spokenWord(q.item.w));
-  setTimeout(() => {
+  clearTimeout(answerTimer);
+  answerTimer = setTimeout(() => {
+    answerTimer = null;
     qi++;
     if (qi >= quiz.length) finishTest();
     else renderQuestion();
@@ -869,7 +903,7 @@ function finishTest() {
   if (currentUser) renderList();   // 登录用户: 词表更新「自测×N」徽标
 }
 
-document.getElementById('btnRetest').addEventListener('click', () => showView('testSetup'));
+document.getElementById('btnRetest').addEventListener('click', startTest);
 document.getElementById('btnBackSetup').addEventListener('click', () => showView('testSetup'));
 document.getElementById('btnTestQuit').addEventListener('click', () => showView('testSetup'));
 
@@ -1013,7 +1047,9 @@ document.getElementById('btnReset').addEventListener('click', async () => {
   } else {
     try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
   }
-  progress = {}; updateHeader(); renderList();
+  progress = {};
+  learnPos = null; saveLearnPos();   // 断点独立存储, 必须一起清掉
+  updateHeader(); renderList();
 });
 
 /* ================= 登录态检查 + 访问日志打点（每会话一次） ================= */
