@@ -916,6 +916,7 @@ function answer(btn, ok, chosen, q, typed) {
     after.innerHTML = fb + spellContinueHint(q);
   } else {
     wrongWords.push(q.item);
+    markWord(q.item.w, false);   // 答错立即记入未掌握, 中途退出测试也不丢
     let html = `<div class="feedback no">❌ 正确答案：<b>${esc(q.item.w)}</b>`;
     if (q.type !== 'c2e') html += `　${esc(shortMeaning(q.item.m))}`;
     if (typed) html += `（你写的：${esc(typed)}）`;
@@ -932,8 +933,7 @@ function answer(btn, ok, chosen, q, typed) {
 }
 
 function finishTest() {
-  // 错题自动标记为未掌握
-  wrongWords.forEach(x => markWord(x.w, false));
+  /* 错题已在 answer() 中即时记入未掌握, 这里不再重复写入 */
   document.getElementById('scoreBig').textContent = Math.round(score / quiz.length * 100) + ' 分';
   document.getElementById('scoreSub').textContent = `共 ${quiz.length} 题，答对 ${score} 题，答错 ${wrongWords.length} 题（已自动记入未掌握）`;
   const wl = document.getElementById('wrongList');
