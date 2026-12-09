@@ -210,6 +210,17 @@
     <div class="msg" id="addMsg"></div>
   </div>
 
+  <!-- 重置指定用户密码（Electron 不支持 prompt，改用页面内输入） -->
+  <div class="card" id="resetCard" style="display:none">
+    <h2 class="sect" id="resetTitle">重置密码</h2>
+    <div class="row">
+      <div class="grow"><label class="lbl">新密码</label><input id="resetPwd" type="password" placeholder="至少 4 位"></div>
+      <button class="btn" onclick="doResetPass()">保存</button>
+      <button class="btn ghost" onclick="cancelReset()">取消</button>
+    </div>
+    <div class="msg" id="resetMsg"></div>
+  </div>
+
   <!-- 修改自己的密码 -->
   <div class="card">
     <h2 class="sect">修改我的密码</h2>
@@ -341,13 +352,43 @@ async function addUser() {
   } else showMsg('addMsg', r.data.error || '添加失败', true);
 }
 
-async function resetPass(name) {
-  const pass = prompt('为「' + name + '」设置新密码（至少 4 位）：');
-  if (pass === null) return;
-  const r = await post('/api/users', { user: name, pass });
-  showMsg('addMsg', r.ok ? '已重置 ' + name + ' 的密码（该用户需重新登录）' : (r.data.error || '失败'), !r.ok);
-  loadUsers();
+/* 重置指定用户密码：Electron 不支持 prompt()，改用页面内输入，避免桌面版点击后无反应 */
+let resetTarget = '';
+
+function resetPass(name) {
+  resetTarget = name;
+  document.getElementById('resetTitle').textContent = '为「' + name + '」设置新密码';
+  document.getElementById('resetPwd').value = '';
+  document.getElementById('resetMsg').textContent = '';
+  document.getElementById('resetCard').style.display = 'block';
+  document.getElementById('resetPwd').focus();
 }
+
+function cancelReset() {
+  resetTarget = '';
+  document.getElementById('resetCard').style.display = 'none';
+}
+
+async function doResetPass() {
+  if (!resetTarget) return;
+  const pass = document.getElementById('resetPwd').value;
+  if (pass.length < 4) return showMsg('resetMsg', '新密码至少 4 位', true);
+  try {
+    const r = await post('/api/users', { user: resetTarget, pass });
+    showMsg('resetMsg', r.ok ? '已重置 ' + resetTarget + ' 的密码（该用户需重新登录）' : (r.data.error || '失败'), !r.ok);
+    if (r.ok) {
+      document.getElementById('resetPwd').value = '';
+      loadUsers();
+      setTimeout(cancelReset, 1800);
+    }
+  } catch (e) {
+    showMsg('resetMsg', '网络错误：' + (e.message || '请求失败'), true);
+  }
+}
+
+document.getElementById('resetPwd').addEventListener('keydown', e => {
+  if (e.key === 'Enter') doResetPass();
+});
 
 async function toggleRole(name, role) {
   if (!confirm('将「' + name + '」' + (role === 'admin' ? '设为管理员' : '设为普通用户') + '？')) return;
@@ -368,12 +409,18 @@ async function changeMyPass() {
   const oldPass = document.getElementById('op').value;
   const newPass = document.getElementById('nwp').value;
   if (!oldPass || !newPass) return showMsg('passMsg', '请填写原密码和新密码', true);
-  const r = await post('/api/me/pass', { oldPass, newPass });
-  if (r.ok) {
-    document.getElementById('op').value = '';
-    document.getElementById('nwp').value = '';
-    showMsg('passMsg', '密码已修改');
-  } else showMsg('passMsg', r.data.error || '修改失败', true);
+  if (newPass.length < 4) return showMsg('passMsg', '新密码至少 4 位', true);
+  try {
+    const r = await post('/api/me/pass', { oldPass, newPass });
+    if (r.ok) {
+      document.getElementById('op').value = '';
+      document.getElementById('nwp').value = '';
+      showMsg('passMsg', '密码已修改，请用新密码重新登录', false);
+      setTimeout(() => { location.href = '/login.html?next=/admin.html'; }, 1200);
+    } else showMsg('passMsg', r.data.error || '修改失败', true);
+  } catch (e) {
+    showMsg('passMsg', '网络错误：' + (e.message || '请求失败'), true);
+  }
 }
 
 /* ================= 学习进度查看 ================= */
