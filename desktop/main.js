@@ -4,9 +4,10 @@
  * 基于 Electron 32 —— 最后一个支持 macOS 10.15 (Catalina) 的版本,
  * Electron 33+ 已移除 10.15 支持, 升级会导致旧 Mac 打不开。
  */
-const { app, BrowserWindow, Menu, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { URL } = require('url');
 
 const CONFIG_FILE = path.join(app.getPath('userData'), 'config.json');
 const isMac = process.platform === 'darwin';
@@ -56,17 +57,37 @@ function createWindow() {
     },
   });
 
-  /* 远程页面加载失败(NAS 关机/地址错/网络不通) → 回到配置页并提示 */
-  win.webContents.on('did-fail-load', (e, errorCode, errorDescription, validatedURL) => {
+  /* 远程页面加载失败(NAS 关机/地址错/网络不通) → 回到配置页并提示
+   * 只处理主框架: 图片/字体等子资源失败不应把整个学习页踢回配置页 */
+  win.webContents.on('did-fail-load', (e, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame) return;
     if (!validatedURL || validatedURL.startsWith('file:')) return;
     if (errorCode === -3) return;                      // ERR_ABORTED: 重定向/主动取消, 忽略
     showConfig('无法连接 ' + validatedURL + '（' + errorDescription + '）');
   });
 
-  /* 远程页面里的外链用系统浏览器打开, 不要跳出客户端 */
+  /* 远程页面里的站内新窗口仍留在客户端; 真正的外部链接用系统浏览器打开 */
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (!/^https?:\/\//i.test(url)) return { action: 'deny' };
+    const cfg = loadConfig();
+    let sameOrigin = false;
+    try {
+      sameOrigin = !!cfg && new URL(url).origin === new URL(cfg.serverUrl).origin;
+    } catch (e) {}
+    if (sameOrigin) {
+      win.loadURL(url).catch(() => {});
+      return { action: 'deny' };
+    }
     shell.openExternal(url);
     return { action: 'deny' };
+  });
+
+  /* 保留 F12 调试入口, 但不在菜单里显示, 便于排查页面控制台错误 */
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.key === 'F12') {
+      win.webContents.toggleDevTools();
+      event.preventDefault();
+    }
   });
 
   startup();
@@ -74,9 +95,50 @@ function createWindow() {
 
 /* 根据有无配置决定: 打开学习页 或 显示配置页 */
 function startup() {
+  if (!win || win.isDestroyed()) return;
   const cfg = loadConfig();
   if (cfg && cfg.serverUrl) win.loadURL(cfg.serverUrl).catch(() => {});
   else showConfig();
+}
+
+function currentUrl() {
+  try { return win && !win.isDestroyed() ? win.webContents.getURL() : ''; } catch (e) { return ''; }
+}
+
+function onConfigPage() {
+  return currentUrl().startsWith('file:');
+}
+
+/* 配置页上的“重新加载”应该重新连接 NAS, 而不是刷新 file:// 配置页 */
+function reloadApp() {
+  if (!win || win.isDestroyed()) return;
+  if (onConfigPage()) startup();
+  else win.reload();
+}
+
+function showDiagnostic() {
+  const cfg = loadConfig() || {};
+  const detail = [
+    `客户端版本：${app.getVersion()}`,
+    `当前页面：${currentUrl() || '（无）'}`,
+    `服务器地址：${cfg.serverUrl || '（未配置）'}`,
+    `系统：${process.platform} ${process.arch}`,
+    `Electron：${process.versions.electron}`,
+    '',
+    '若学习页按钮无反应：请确认服务器地址能访问，并先用菜单“文件 → 在浏览器中打开”验证网页功能。',
+    '浏览器中也不正常 → 问题在 NAS 服务端；浏览器正常 → 按 F12 打开调试窗口，查看 Console / Network 报错。',
+  ].join('\n');
+  const choice = dialog.showMessageBoxSync(win, {
+    type: 'info',
+    title: '连接诊断',
+    message: '初中考纲词汇 · 连接诊断',
+    detail,
+    buttons: ['关闭', '重新加载学习页', '修改服务器地址'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (choice === 1) reloadApp();
+  if (choice === 2) showConfig();
 }
 
 function showConfig(errorMsg) {
@@ -113,7 +175,7 @@ function buildMenu() {
       label: '文件',
       submenu: [
         { label: '修改服务器地址', accelerator: 'CmdOrCtrl+,', click: () => showConfig() },
-        { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => win && win.reload() },
+        { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: reloadApp },
         { type: 'separator' },
         { label: '在浏览器中打开', click: () => { const c = loadConfig(); if (c) shell.openExternal(c.serverUrl); } },
         { type: 'separator' },
@@ -161,6 +223,8 @@ function buildMenu() {
     {
       label: '帮助',
       submenu: [
+        { label: '连接诊断', click: showDiagnostic },
+        { type: 'separator' },
         { label: `关于 ${APP_NAME}`, click: () => app.showAboutPanel() },
       ],
     },
